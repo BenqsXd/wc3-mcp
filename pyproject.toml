@@ -5,7 +5,7 @@ description = "MCP server for making Warcraft III maps and operating the World E
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.13"
-dependencies = ["mcp>=1.27,<2", "pywin32>=306", "numpy>=2", "pillow>=11"]
+dependencies = ["mcp>=1.27,<3", "pywin32>=306", "numpy>=2", "pillow>=11"]
 
 [project.scripts]
 # `uvx --from git+https://github.com/BenqsXd/wc3-mcp wc3-mcp` (or pip install) starts the server in any MCP client
