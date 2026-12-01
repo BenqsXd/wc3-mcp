@@ -1,0 +1,9 @@
+version: 2
+updates:
+  # Keeps pyproject.toml and uv.lock in sync as new releases of mcp, pywin32,
+  # numpy, pillow and pytest land.
+  - package-ecosystem: "uv"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
