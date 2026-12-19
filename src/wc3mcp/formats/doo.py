@@ -46,6 +46,7 @@ class DoodadFile:
     doodads: list[Doodad] = field(default_factory=list)
     special_version: int = 0
     specials: list[SpecialDoodad] = field(default_factory=list)
+    legacy: bool = False          # classic (pre-Reforged: 1.26/1.27) layout: no 4-byte skin after the scale
 
 
 def read_header(r: Reader, versions: set, what: str) -> tuple[int, int]:
@@ -70,12 +71,18 @@ def read_placement(r: Reader) -> tuple:
     return r.raw(4), r.i32(), r.f32(), r.f32(), r.f32(), r.f32(), [r.f32(), r.f32(), r.f32()], r.raw(4)
 
 
-def write_placement(w: Writer, o) -> None:
+def write_placement(w: Writer, o, with_skin: bool = True) -> None:
     w.raw(o.id)
     w.i32(o.variation)
     for v in (o.x, o.y, o.z, o.angle, *o.scale):
         w.f32(v)
-    w.raw(o.skin)
+    if with_skin:
+        w.raw(o.skin)
+
+
+def read_placement_legacy(r: Reader) -> tuple:
+    """id, variation, x, y, z, angle, scale x/y/z — classic files have no skin id after the scale."""
+    return r.raw(4), r.i32(), r.f32(), r.f32(), r.f32(), r.f32(), [r.f32(), r.f32(), r.f32()], b""
 
 
 def read_item_sets(r: Reader) -> list[ItemSet]:
@@ -92,10 +99,18 @@ def write_item_sets(w: Writer, sets: list[ItemSet]) -> None:
 
 
 def parse(data: bytes) -> DoodadFile:
+    try:
+        return _parse(data, legacy=False)
+    except FormatError:
+        return _parse(data, legacy=True)
+
+
+def _parse(data: bytes, legacy: bool) -> DoodadFile:
     r = Reader(data)
     df = DoodadFile(*read_header(r, VERSIONS, "doodads"))
+    df.legacy = legacy
     for _ in range(r.count(item_size=54)):
-        d = Doodad(*read_placement(r), 0, 0)
+        d = Doodad(*(read_placement_legacy(r) if legacy else read_placement(r)), 0, 0)
         if df.version >= 12:
             d.v12_value = r.i32()
         d.flags, d.life, d.item_table = r.u8(), r.u8(), r.i32()
@@ -121,7 +136,7 @@ def serialize(df: DoodadFile) -> bytes:
         if (df.version < 12 and (d.entries or d.v12_value != -1 or d.v12_ints != [0, 0])
                 or df.version < 13 and d.v13_value != -1 or any(len(e) != ENTRY_SIZE for e in d.entries)):
             raise FormatError(f"doodad {d.editor_id}: data that doodad file version {df.version} cannot store")
-        write_placement(w, d)
+        write_placement(w, d, with_skin=not df.legacy)
         if df.version >= 12:
             w.i32(d.v12_value)
         w.u8(d.flags)

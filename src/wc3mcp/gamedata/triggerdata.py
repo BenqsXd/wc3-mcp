@@ -1,5 +1,6 @@
 """UI/TriggerData.txt: GUI trigger categories, variable types, preset values and function signatures."""
 from dataclasses import dataclass
+from pathlib import Path
 
 from .profile import split_list
 
@@ -115,3 +116,69 @@ class TriggerData:
         if expected == "handle":
             return self.base(actual) not in ("integer", "real", "boolean", "string", "code")
         return expected == "musicfile" and actual == "sound"
+
+    # ---- YDWE --------------------------------------------------------------------------------------------------
+    def load_ydwe(self, directory) -> int:
+        """Add YDWE's GUI functions (event/condition/action/call .txt INI files, at YDWE's install layout) as
+        fallbacks for maps built with the YDWE World Editor (1.27 / TFT classic).  Stock TriggerData always wins.
+        Returns the number of functions added."""
+        added = 0
+        for kind, filename in YDWE_FILES:
+            path = Path(directory) / filename
+            if not path.is_file():
+                continue
+            for name, props, args in _parse_ydwe_ini(path.read_text(encoding="utf-8-sig", errors="replace")):
+                if not name or name in self.functions[kind]:
+                    continue
+                arg_types = tuple(a.get("type", "").strip() for a in args)
+                arg_types = tuple(t for t in arg_types if t and t != "nothing")
+                types = [arg_types]
+                if kind == CALL:
+                    returns = props.get("returns", "").strip() or None
+                    if returns:
+                        types.append((returns,))
+                for group in types:
+                    for t in group:
+                        if t not in self.types:
+                            self.types[t] = TriggerType(t, False, False, t, t)
+                display = props.get("title", "").strip().strip('"')
+                layout = tuple(split_list(props.get("description", ""))) if props.get("description") else ()
+                defaults = tuple(a.get("default", "").strip().strip('"') for a in args if a.get("type") != "nothing")
+                self.functions[kind][name] = Function(
+                    kind, name, arg_types,
+                    props.get("returns", "").strip() or None if kind == CALL else None,
+                    display, layout, defaults, props.get("category", ""), name)
+                added += 1
+        return added
+
+
+YDWE_FILES = ((EVENT, "event.txt"), (CONDITION, "condition.txt"), (ACTION, "action.txt"), (CALL, "call.txt"))
+
+
+def _parse_ydwe_ini(text: str):
+    """YDWE's TriggerData files: `[FunctionName]` sections with key = value properties and `[[.args]]` blocks
+    (each holding that parameter's type/default/min/...).  Yields (name, props, args)."""
+    name = None
+    props: dict[str, str] = {}
+    args: list[dict[str, str]] = []
+    current_arg: dict[str, str] | None = None
+    for line in text.splitlines():
+        s = line.strip()
+        if not s or s.startswith("//") or s.startswith(";"):
+            continue
+        if s.startswith("[["):
+            if name is not None:
+                current_arg = {}
+                args.append(current_arg)
+            continue
+        if s.startswith("[") and "]" in s:
+            if name is not None:
+                yield name, props, args
+            name = s[1:s.rindex("]")].strip().strip('"')
+            props, args, current_arg = {}, [], None
+            continue
+        if name is not None and "=" in s:
+            key, value = s.split("=", 1)
+            (current_arg if current_arg is not None else props)[key.strip()] = value.strip()
+    if name is not None:
+        yield name, props, args

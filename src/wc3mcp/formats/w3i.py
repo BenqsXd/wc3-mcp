@@ -1,10 +1,10 @@
-"""war3map.w3i — map info. Reads format versions 25-39; byte-exact on local v31/v33/v39 maps. The v39 additions
+"""war3map.w3i — map info. Reads format versions 25-39; byte-exact on local v25/v31/v33/v39 maps. The v39 additions
 were derived from Warcraft III 3.0.0.24268 campaign maps; their meaning is not documented."""
 from dataclasses import dataclass, field
 
 from .binary import FormatError, Reader, Writer
 
-WRITABLE_VERSIONS = frozenset({31, 33, 39})
+WRITABLE_VERSIONS = frozenset({25, 31, 33, 39})
 PLAYER_FLAG_V39_EXTRA = 0x40  # v39: the player record has one extra i32 after its flags when this bit is set
 
 

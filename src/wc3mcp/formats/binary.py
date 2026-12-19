@@ -20,6 +20,9 @@ class Reader:
     def i32(self) -> int:
         return struct.unpack("<i", self._take(4))[0]
 
+    def i16(self) -> int:
+        return struct.unpack("<h", self._take(2))[0]
+
     def u32(self) -> int:
         return struct.unpack("<I", self._take(4))[0]
 
@@ -67,6 +70,9 @@ class Writer:
 
     def i32(self, v: int) -> None:
         self.buf += struct.pack("<i", v)
+
+    def i16(self, v: int) -> None:
+        self.buf += struct.pack("<h", v)
 
     def u32(self, v: int) -> None:
         self.buf += struct.pack("<I", v)

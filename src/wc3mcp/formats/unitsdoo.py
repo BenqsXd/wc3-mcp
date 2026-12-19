@@ -2,7 +2,8 @@
 from dataclasses import dataclass, field
 
 from .binary import FormatError, Reader, Writer
-from .doo import ItemSet, read_header, read_item_sets, read_placement, write_header, write_item_sets, write_placement
+from .doo import (ItemSet, read_header, read_item_sets, read_placement, read_placement_legacy, write_header,
+                  write_item_sets, write_placement)
 
 VERSIONS = {(8, 9), (8, 11), (12, 9), (12, 11), (13, 9), (13, 11)}
 RANDOM_DATA_SIZE = {0: 4, 1: 8}  # 0: 3-byte level + item class; 1: random group index + position
@@ -42,6 +43,7 @@ class Unit:
     editor_id: int = 0
     v12_value: int = -1
     v12_ints: list[int] = field(default_factory=lambda: [0, 0])
+    unit_flags: int = 0   # classic layout: the 4 bytes after the i16 owner
 
 
 @dataclass
@@ -49,16 +51,31 @@ class UnitFile:
     version: int = 8
     subversion: int = 11
     units: list[Unit] = field(default_factory=list)
+    legacy: bool = False   # classic (pre-Reforged: 1.26/1.27) layout
 
 
 def parse(data: bytes) -> UnitFile:
+    try:
+        return _parse(data, legacy=False)
+    except FormatError:
+        return _parse(data, legacy=True)
+
+
+def _parse(data: bytes, legacy: bool) -> UnitFile:
     r = Reader(data)
     uf = UnitFile(*read_header(r, VERSIONS, "units"))
+    uf.legacy = legacy
     for _ in range(r.count(item_size=95)):
-        u = Unit(*read_placement(r), 0, 0)
+        u = Unit(*(read_placement_legacy(r) if legacy else read_placement(r)), 0, 0)
         if uf.version >= 12:
             u.v12_value = r.i32()
-        u.flags, u.owner, u.unknown_a, u.unknown_b, u.hp, u.mp = r.u8(), r.i32(), r.u8(), r.u8(), r.i32(), r.i32()
+        u.flags = r.u8()
+        if legacy:
+            u.owner, u.unit_flags = r.i16(), r.u32()
+            u.hp, u.mp = r.i32(), r.i32()
+        else:
+            u.owner = r.i32()
+            u.unknown_a, u.unknown_b, u.hp, u.mp = r.u8(), r.u8(), r.i32(), r.i32()
         if uf.subversion >= 11:
             u.item_table = r.i32()
         u.item_sets = read_item_sets(r)
@@ -102,13 +119,19 @@ def serialize(uf: UnitFile) -> bytes:
     w.i32(len(uf.units))
     for u in uf.units:
         _check(uf, u)
-        write_placement(w, u)
+        write_placement(w, u, with_skin=not uf.legacy)
         if uf.version >= 12:
             w.i32(u.v12_value)
         w.u8(u.flags)
-        w.i32(u.owner)
-        w.u8(u.unknown_a)
-        w.u8(u.unknown_b)
+        if uf.legacy:
+            if u.unknown_a or u.unknown_b:
+                raise FormatError(f"unit {u.editor_id}: classic files have no unknown_a/unknown_b bytes")
+            w.i16(u.owner)
+            w.u32(u.unit_flags)
+        else:
+            w.i32(u.owner)
+            w.u8(u.unknown_a)
+            w.u8(u.unknown_b)
         w.i32(u.hp)
         w.i32(u.mp)
         if uf.subversion >= 11:

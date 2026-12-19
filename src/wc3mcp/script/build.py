@@ -157,6 +157,50 @@ def ensure_trigger_section(o: str) -> str:
     return o[:at] + section + o[at:]
 
 
+JASSHELPER_STRUCT = "//JASSHelper struct globals:"
+JASSHELPER_TAIL = "//Struct method generated initializers/callers:"
+
+
+def _split_jasshelper(o: str) -> tuple[str, str, str] | None:
+    """YDWE/JassHelper writes the globals block (with its struct globals) BEFORE the map header banner and puts
+    the struct initializers after config() (with // INLINED!! calls). Split those off so the editor part can be
+    spliced like a normal World Editor script; they are put back afterwards.
+    Returns (struct globals text, editor part starting at the header banner, trailing text) or None."""
+    if not o.startswith("globals\r\n"):
+        return None
+    tail_at = o.find("\r\n" + JASSHELPER_TAIL)
+    at = o.find("\r\n//   Warcraft III map script\r\n", 0, tail_at if tail_at >= 0 else len(o))
+    if at < 0:
+        return None
+    header_at = o.rfind("\r\n//" + "=" * 75 + "\r\n", 0, at)
+    if header_at < 0:
+        return None
+    header_at += 2
+    s0 = o.find(JASSHELPER_STRUCT + "\r\n")
+    e0 = o.find("\r\nendglobals\r\n", s0) if s0 >= 0 else -1
+    if s0 < 0 or e0 < 0 or e0 > header_at:
+        return None
+    struct_globals = o[s0:e0]
+    body = o[header_at:tail_at] if tail_at >= 0 else o[header_at:]
+    if "\r\nglobals\r\n" not in body:
+        # the globals block came from the top of the file: give the editor part an empty one where splice looks
+        ig = body.find("\r\nfunction InitGlobals takes nothing returns nothing\r\n")
+        if ig < 0:
+            return None
+        body = body[:ig + 2] + "globals\r\nendglobals\r\n" + body[ig + 2:]
+    tail = o[tail_at + 2:] if tail_at >= 0 else ""
+    # classic/YUDE layout: the editor sections (Unit Creation ...) and the Triggers section come before Players,
+    # with no Custom Script Code anchor. Drop them so ensure_trigger_section + _splice_zone rebuild the whole zone
+    # (from war3map.wtg / war3map.wct / war3map.w3*) right before Players.
+    cut = next((m.start() for m in _BANNER_LINE.finditer(body)
+                if m.group(1) in ZONE or m.group(1) in ("Triggers", "Custom Script Code")), None)
+    if cut is not None:
+        after = [m.start() for m in _BANNER_LINE.finditer(body, cut) if m.group(1) in mapinfo.TITLES]
+        if after:
+            body = body[:cut] + body[min(after):]
+    return struct_globals, body, tail
+
+
 def _trigger_start(o: str, after: int) -> tuple[int, int]:
     """(start of the header's Custom Script Code section or of the Triggers banner, start of the Triggers banner)"""
     t0 = _find(o, _crlf(banner("Triggers") + "\n"), after)
@@ -207,6 +251,11 @@ def splice(original: str, tf, ct, td, world=None, placed=None, info=None, refere
     earlier script of the map, supplies sound lengths, object order and random item spelling (default: `original`).
     `raw` prefixes the lines that are the map's own code (header, custom text, Custom Script actions) for lua.transpile."""
     o = _crlf(original.replace("\r\n", "\n")) if "\r\n" not in original else original
+    jasshelper = _split_jasshelper(o) if info is not None else None
+    if jasshelper is not None:
+        struct_globals, o, jh_tail = jasshelper
+        if reference is None:
+            reference = o
     o = ensure_trigger_section(o)
     reference = o if reference is None else reference
     world_parts = worldgen.sections(world, reference) if world is not None else None
@@ -274,10 +323,23 @@ def splice(original: str, tf, ct, td, world=None, placed=None, info=None, refere
         rest = _crlf("".join(parts[t] for t in mapinfo.TITLES if parts[t]))
         if not o.startswith(_crlf(BAR + "\n")):
             raise ValueError("not an editor-generated war3map.j: no header comment")
-        header_end = _find(o, _crlf("\n" + BAR + "\n\n"), 2) + len(_crlf("\n" + BAR + "\n\n"))
+        end_marker = _crlf("\n" + BAR + "\n\n")
+        if end_marker not in o[2:]:                 # YDWE/JassHelper output has no blank line after the header
+            end_marker = _crlf("\n" + BAR + "\n")
+        header_end = _find(o, end_marker, 2) + len(end_marker)
         head = _crlf(mapinfo.header(info)) + o[header_end:g0]
-    return (head + _crlf(globals_text) + o[g1:i0] + _crlf(init_globals(tf, td)) + o[i1:c0]
-            + _crlf(custom_script(ct, raw)) + trig_banner + _crlf(triggers_text) + rest)
+    out = (head + _crlf(globals_text) + o[g1:i0] + _crlf(init_globals(tf, td)) + o[i1:c0]
+           + _crlf(custom_script(ct, raw)) + trig_banner + _crlf(triggers_text) + rest)
+    if jasshelper is not None:
+        g = out.find("\r\nglobals\r\n")
+        ge = out.find("\r\nendglobals\r\n", g + 2) if g >= 0 else -1
+        if g >= 0 and ge >= 0:
+            out = out[:ge] + "\r\n" + struct_globals + out[ge:]
+        if jh_tail:
+            if not out.endswith("\r\n"):
+                out += "\r\n"
+            out += "\r\n" + jh_tail
+    return out
 
 
 def new_script(tf, ct, td, world, placed, info, reference: str = "", raw: str = "") -> str:
