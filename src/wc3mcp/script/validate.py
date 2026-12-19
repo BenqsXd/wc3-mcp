@@ -45,7 +45,9 @@ def tool_dir(catalog) -> Path:
                         if (root.joinpath(*p) / "jasshelper").is_dir() or (root.joinpath(*p) / "pjass").is_dir()), None)
         jasshelper = classic / "jasshelper" if classic is not None else None
         pjass = classic / "pjass" if classic is not None else None
-        exe = next((pjass / n for n in ("pjass-latest.exe", "pjass-classic.exe")
+        # classic 1.27 ships a Blizzard.j the newer pjass rejects (trigger->event, real->integer,
+        # widget->destructable in its own headers): pjass-classic is the one that reads 1.27 scripts
+        exe = next((pjass / n for n in ("pjass-classic.exe", "pjass-latest.exe")
                     if (pjass / n).is_file()), None) if pjass is not None else None
         if exe is None:
             raise ToolError("no_tools", f"no pjass found under {root}",

@@ -4,7 +4,9 @@ Only processes started here are ever closed."""
 import hashlib
 import io
 import re
+import shutil
 import subprocess
+import tempfile
 import threading
 import time
 from collections import Counter
@@ -17,6 +19,10 @@ from ..errors import ToolError
 from . import battlenet, win
 
 EXE_NAME = "Warcraft III.exe"
+CLASSIC_EXE = "war3.exe"
+# classic 1.27 copies the -loadfile argument into a 64-byte buffer ("-loadfile " + path + NUL): a longer path is
+# ignored and the game opens its main menu instead of the map (with its "cannot initialise sound device" dialog)
+CLASSIC_LOADFILE_MAX = 53
 PRELOAD = re.compile(r'call Preload\( "(.*)" \)')
 NOISE = re.compile(r"^\S+ \S+\s+(?:Opening (?:map|mod) - |prism: Info)")
 # lines the shipped Reforged data produces on every run: not defects of the map being tested
@@ -43,7 +49,21 @@ MAX_RELAUNCHES = 2
 BLIND_AFTER = 20         # seconds the game has held the map before keys go to its loading screen unseen
 BLIND_EVERY = 5
 BLIND_PLAIN_FOR = 90     # a plain run cannot tell when its map starts: blind keys stop this long after the load began
+# a classic -loadfile launch that has not opened the map file this long after starting is started again (a map path
+# the game cannot take, a lazy archive open)
+CLASSIC_RETRY_AFTER = 5
+CLASSIC_MAX_RELAUNCHES = 10
 CRASH_EXE = "BlizzardError.exe"
+
+
+def _is_classic() -> bool:
+    """A pre-Reforged install (war3.exe, MPQ archives): launched from -loadfile, no Battle.net app involved."""
+    from ..mpq.classic import is_classic_install
+    return is_classic_install(config.install_root())
+
+
+def _exe_name() -> str:
+    return CLASSIC_EXE if _is_classic() else EXE_NAME
 DIALOG_NOTE = ("the map opened a dialog (first_at: game seconds): it pauses a single-player game until it is clicked; "
                "probe_init ProbeSkipDialogs() keeps them shut")
 PAUSE_NOTE = ("an open dialog (DialogDisplay) pauses a single-player game until it is clicked, so timers and "
@@ -267,6 +287,9 @@ def _result_path(name: str) -> Path:
     if rel.is_absolute() or rel.drive or ".." in rel.parts or not rel.parts:
         raise ToolError("bad_value", f"result {name!r} must be a path relative to CustomMapData",
                         hint='e.g. "mymap\\\\results.txt" for PreloadGenEnd("mymap\\\\results.txt")')
+    if _is_classic():
+        # classic 1.26/1.27 writes PreloadGenEnd files relative to the game folder, not CustomMapData
+        return config.install_root() / Path(*rel.parts)
     return config.documents() / "CustomMapData" / Path(*rel.parts)
 
 
@@ -281,7 +304,10 @@ class Game:
 
     @staticmethod
     def exe() -> Path:
-        return config.install_root() / "_retail_" / "x86_64" / EXE_NAME
+        root = config.install_root()
+        if _is_classic():
+            return root / CLASSIC_EXE
+        return root / "_retail_" / "x86_64" / EXE_NAME
 
     @staticmethod
     def _log_lines(since: float | None = None) -> list[str]:
@@ -297,7 +323,7 @@ class Game:
 
     def windows(self, pid: int) -> list[int]:
         """Windows of the game: the process started here and any other Warcraft III process it handed over to."""
-        pids = [pid] + [p for p in win.processes(EXE_NAME) if p != pid]
+        pids = [pid] + [p for p in win.processes(_exe_name()) if p != pid]
         return [h for p in pids for h in win.windows(p)]
 
     def window(self, pid: int) -> int | None:
@@ -310,6 +336,12 @@ class Game:
         if not h:
             return None, "no_game_window"
         title = win32gui.GetWindowText(h) or "the game window"
+        if _is_classic():
+            # classic 1.27 draws its own D3D window and also shows a separate War3Plugin console window: a screen
+            # grab would catch whatever overlaps, PrintWindow draws the game window alone
+            shot = win.capture(h)
+            if shot:
+                return shot, title
         win.activate(h)
         time.sleep(0.5)
         if win32gui.GetForegroundWindow() != h:   # draw it from the window itself instead of grabbing the screen
@@ -332,9 +364,8 @@ class Game:
             from ..mpq.classic import is_classic_install
             if is_classic_install(config.install_root()):
                 raise ToolError("no_install", f"{self.exe()} not found",
-                                hint="this is a classic Warcraft III 1.27 install: game_test starts the game with "
-                                     "-loadfile, which 1.27 ignores (it stays on the main menu); classic 1.27a starts a "
-                                     "map through KKWE instead. map_open/save/validate/edit work on classic maps")
+                                hint="this is a classic Warcraft III install: set WC3MCP_INSTALL to the folder that "
+                                     "holds war3.exe and the .mpq archives (1.26/1.27)")
             raise ToolError("no_install", f"{self.exe()} not found", hint="set WC3MCP_INSTALL")
         if login not in LOGIN_MODES:
             raise ToolError("bad_value", f"login: expected one of {', '.join(LOGIN_MODES)}", path="login")
@@ -388,10 +419,32 @@ class Game:
             if launcher is not None and job["result"] is not None:
                 job["result"]["launcher"] = launcher
 
+    def _classic_launch_target(self, target: Path) -> Path:
+        """The map path given to -loadfile. classic 1.27 drops a path longer than it can hold, so such a map is
+        played from a short-named copy (a `w3` map in a short folder: beside the game, its own folder, or %TEMP%)."""
+        if len(str(target)) <= CLASSIC_LOADFILE_MAX:
+            return target
+        name = "w3" + (target.suffix if len(target.suffix) <= 5 else ".w3x")
+        for folder in (target.parent, self.exe().parent, Path(tempfile.gettempdir())):
+            if len(str(folder)) + 1 + len(name) > CLASSIC_LOADFILE_MAX:
+                continue
+            short = folder / name
+            try:
+                shutil.copyfile(target, short)
+            except OSError:
+                continue
+            return short
+        return target
+
     def _launch(self, target: Path) -> subprocess.Popen:
         exe = self.exe()
-        process = subprocess.Popen([str(exe), "-launch", "-loadfile", str(target), "-windowmode", "windowed",
-                                    "-nowfpause"], cwd=exe.parent)
+        if _is_classic():
+            # classic 1.26/1.27 runs the map straight from -loadfile; there is no Battle.net launch switch
+            process = subprocess.Popen([str(exe), "-loadfile", str(self._classic_launch_target(target)), "-window"],
+                                       cwd=exe.parent)
+        else:
+            process = subprocess.Popen([str(exe), "-launch", "-loadfile", str(target), "-windowmode", "windowed",
+                                        "-nowfpause"], cwd=exe.parent)
         self.launched[process.pid] = process
         return process
 
@@ -430,26 +483,31 @@ class Game:
         self.cancelled = False
         crashes = self._crash_folders()
         # games and crash reporters open before the run are the user's: only newer ones are closed at the end
-        before = {name: set(win.processes(name)) for name in (EXE_NAME, CRASH_EXE)}
+        game_exe = _exe_name()
+        before = {name: set(win.processes(name)) for name in (game_exe, CRASH_EXE)}
         previous = win32gui.GetForegroundWindow()
         started = time.time()
-        app = battlenet.exe() if login in ("auto", "battlenet") and not attached else None
+        app = battlenet.exe() if login in ("auto", "battlenet") and not attached and not _is_classic() else None
         if login == "battlenet" and app is None and not attached:
             raise ToolError("not_found", "no Battle.net app found, so the game cannot be started through it",
                             hint="install it, or set WC3MCP_BATTLENET to its Battle.net.exe, or use login='wait' "
                                  "(the game then asks the user to log in)")
         through_app, launch_info = False, None
+        launch_target = target   # classic may run a short-named copy of a map path too long for -loadfile
         if attached:   # the same test again after the user logged in: continue in that game, no new launch
             process, launched_at = waiting[0], waiting[1]
         else:
             for path in [*wanted.values(), *(q for q in (marker, dialog_path, shot_path) if q)]:
                 path.unlink(missing_ok=True)  # never read a stale result from an earlier run
+            # classic 1.27 drops a -loadfile path longer than it can hold: run the map from a short copy, and watch
+            # that copy for "the game holds the map" (the original is never opened by the game then)
+            launch_target = self._classic_launch_target(target) if _is_classic() else target
             process, launched_at = None, started
             if app is not None:   # the app hands the game its session: no login panel (battlenet.py)
                 process, launch_info = self._launch_app(app, target)
                 through_app = process is not None
             if process is None:
-                process = self._launch(target)
+                process = self._launch(launch_target)
         found: dict[str, list[str]] = {}
         focused_at, raised, keys = 0.0, 0, 0
         blind_keys, blind_at = 0, 0.0
@@ -460,7 +518,7 @@ class Game:
         login_since, menu_since, map_since = None, None, None
         queue_since, queued = None, 0.0   # Blizzard's login queue: waited out, never a reason to start again
         # the file the game loads: while it holds it open the map is loading or running (holds())
-        loaded = battlenet.launch_copy() if through_app else target
+        loaded = battlenet.launch_copy() if through_app else launch_target
         opened_since, ended = None, None
         outcome, relaunches, asked_user, login_seen = None, [], False, False
         shot_at, series, missed, shot_times = 0.0, [], [], []
@@ -485,6 +543,9 @@ class Game:
             if map_since is None and ((marker is not None and marker.exists()) or (
                     marker is None and opened_since and state not in ("press_key", "login", "queue")
                     and (keys or (checked_at and now - opened_since >= 20)))):
+                map_since = now
+            # classic runs its -loadfile map as soon as it opens the file: holding it means the map is loading/running
+            if map_since is None and _is_classic() and opened_since:
                 map_since = now
             # the game only loads the map while its window is in front: keep it there until the map surely runs
             if (map_since is None or marker is None) and now - focused_at > 5:
@@ -564,21 +625,29 @@ class Game:
                     restart = "stuck_at_main_menu"
             # a loading screen whose prompt is not recognised still gets its key: once the game has held the map a
             # while and the map has not started, a key goes to the window every few seconds
-            if opened_since and now - opened_since >= BLIND_AFTER and now - blind_at >= BLIND_EVERY                     and state not in ("login", "queue") and (
+            if (opened_since and now - opened_since >= BLIND_AFTER and (
                         (marker is not None and not marker.exists())
-                        or (marker is None and now - opened_since < BLIND_PLAIN_FOR)):
+                        or (marker is None and now - opened_since < BLIND_PLAIN_FOR))
+                    and now - blind_at >= BLIND_EVERY and state not in ("login", "queue")):
                 window = window or self.window(process.pid)
                 if window:
                     blind_at = now
                     self._press(window)
                     blind_keys += 1
+            if _is_classic() and opened_since is None and now - launched_at >= CLASSIC_RETRY_AFTER:
+                if len(relaunches) >= CLASSIC_MAX_RELAUNCHES:
+                    outcome = "stuck_at_menu"
+                    break
+                restart = "audio_dialog"
             if restart:
                 if process.poll() is None:
                     self._close(process)
+                if _is_classic():
+                    time.sleep(0.7)   # let the exited game release its sound/device handles before the next start
                 if marker is not None:
                     marker.unlink(missing_ok=True)
                 again = self._launch_app(app, target)[0] if through_app and app is not None else None
-                process, launched_at = again or self._launch(target), time.time()
+                process, launched_at = again or self._launch(launch_target), time.time()
                 login_since = menu_since = map_since = queue_since = opened_since = None
                 state, checked_at, focused_at = None, 0.0, 0.0
                 relaunches.append(restart)
@@ -741,7 +810,7 @@ class Game:
                               "an error box with a LOGIN button means Blizzard's login failed (nothing about the "
                               "map) - tell the user and do not run again until they have logged in; a loading "
                               "screen or the main menu means the map did not load (script_validate, map_validate)")
-        others = [pid for pid in win.processes(EXE_NAME) if pid in before[EXE_NAME]]
+        others = [pid for pid in win.processes(game_exe) if pid in before[game_exe]]
         if result["exited_early"] and map_since is None and others:
             result["other_games"] = others
             result["hint"] = (f"the game exited before the map ran while another Warcraft III process was open (pid "
@@ -755,7 +824,7 @@ class Game:
             result["closed_by"] = self._close(process)
             result["closed"] = True
             # a game the run started that handed over to another process, or a crash reporter, would stay open
-            extra = [pid for name in (EXE_NAME, CRASH_EXE) for pid in win.processes(name) if pid not in before[name]]
+            extra = [pid for name in (game_exe, CRASH_EXE) for pid in win.processes(name) if pid not in before[name]]
             for pid in extra:
                 subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True, check=False)
             if extra:
@@ -775,26 +844,41 @@ class Game:
 
     @staticmethod
     def _press(window: int) -> None:
-        """Space for a loading screen: posted to the window (works behind other windows), and typed as well only
-        while the game window is in front, so no key ever lands in the user's own window."""
-        win.post_key(window)
+        """Confirm a loading screen or dialog: posted to the window (works behind other windows), and typed as well
+        only while the game window is in front, so no key ever lands in the user's own window. Classic 1.27's
+        "cannot initialise sound device" dialog takes Enter; its loading screen and the later ones take any key."""
+        classic = _is_classic()
+        win.post_key(window, 0x0D if classic else 0x20)
         if win32gui.GetForegroundWindow() == window:
-            win.send_input(window, [{"keys": "space"}])
+            win.send_input(window, [{"keys": "enter" if classic else "space"}])
 
     def _close(self, process: subprocess.Popen) -> str:
         """End a game this server launched: "exited" (it had), "closed" (it quit when its window was closed) or
-        "killed" (it did not within 20 s)."""
+        "killed" (it did not within 20 s). Classic 1.27 asks "确认退出" (exit X / cancel A) when its window gets
+        closed, so the close is confirmed with X before it is killed."""
         how = "exited"
         if process.poll() is None:
-            for h in win.windows(process.pid):
+            windows = win.windows(process.pid)
+            for h in windows:
                 win.close(h)
             try:
-                process.wait(20)
+                process.wait(2 if _is_classic() else 20)
                 how = "closed"
             except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait(10)
-                how = "killed"
+                if _is_classic():
+                    for h in windows:
+                        win.post_key(h, 0x58)
+                    try:
+                        process.wait(3)
+                        how = "closed"
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait(10)
+                        how = "killed"
+                else:
+                    process.kill()
+                    process.wait(10)
+                    how = "killed"
         self.launched.pop(process.pid, None)
         return how
 
@@ -823,7 +907,7 @@ class Game:
         log, benign, missing_files = split_log(self._log_lines())
         run = self.run_status()
         return {"running": bool(alive),
-                "processes": [{"pid": pid, "launched_by_server": pid in alive} for pid in win.processes(EXE_NAME)],
+                "processes": [{"pid": pid, "launched_by_server": pid in alive} for pid in win.processes(_exe_name())],
                 "windows": [win.info(h)["title"] for pid in alive for h in win.windows(pid)],
                 **({"run": run} if run else {}),
                 "log": log[-50:], "benign_log": {"count": len(benign), "examples": benign[:3], "note": BENIGN_NOTE},

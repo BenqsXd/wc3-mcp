@@ -250,7 +250,7 @@ def splice(original: str, tf, ct, td, world=None, placed=None, info=None, refere
     the file header and everything after the triggers (upgrades, tech tree, players, main, config). `reference`, an
     earlier script of the map, supplies sound lengths, object order and random item spelling (default: `original`).
     `raw` prefixes the lines that are the map's own code (header, custom text, Custom Script actions) for lua.transpile."""
-    o = _crlf(original.replace("\r\n", "\n")) if "\r\n" not in original else original
+    o = _crlf(original.replace("\r\n", "\n").replace("\r", "\n"))
     jasshelper = _split_jasshelper(o) if info is not None else None
     if jasshelper is not None:
         struct_globals, o, jh_tail = jasshelper
