@@ -122,6 +122,7 @@ def _drop_function(name: str, sets: list, style: str) -> str:
 class _Gen:
     def __init__(self, p: Placed, script: str, named: set[str]):
         self.p, self.named = p, named
+        self.classic = p.info is not None and getattr(p.info, "version", 0) < 31  # TFT 1.27: no Blz* / skin natives
         self.item_style = random_item_style(script)
         self.groups = [t.id for t in p.info.random_unit_tables] if p.info else []
         self.region_names = {g.index: "gg_rct_" + script_name(g.name) for g in (p.regions.regions if p.regions else [])}
@@ -190,7 +191,9 @@ class _Gen:
             t, dead, fixed = _id(d.id), "Dead" if d.life == 0 else "", "Z" if d.flags & 4 else ""
             z = f"{_f1(d.z)}, " if fixed else ""
             args = f"'{t}', {_f1(d.x)}, {_f1(d.y)}, {z}{_facing(d.angle)}"
-            if df.version >= 12:
+            if self.classic:
+                lines.append(f"    set {var} = Create{dead}Destructable{fixed}( {args}, {d.scale[0]:.3f}, {d.variation} )")
+            elif df.version >= 12:
                 color = f", ConvertPlayerColor({info['team_color']})" if df.version >= 13 else ""
                 lines.append(f"    set {var} = BlzCreate{dead}Destructable{fixed}WithSkinPitchRoll"
                              f"{'Color' if color else ''}( {args}, 0.000, 0.000, {d.scale[0]:.3f}, {d.variation}, "
@@ -222,7 +225,8 @@ class _Gen:
         for i, u, info in self._order("item", objs):
             t = _id(u.id)
             name = f"gg_item_{t}_{u.editor_id:04d}"
-            create = f"BlzCreateItemWithSkin( '{t}', {_f1(u.x)}, {_f1(u.y)}, '{_id(u.skin)}' )"
+            create = (f"CreateItem( '{t}', {_f1(u.x)}, {_f1(u.y)} )" if self.classic else
+                      f"BlzCreateItemWithSkin( '{t}', {_f1(u.x)}, {_f1(u.y)}, '{_id(u.skin)}' )")
             var = name if name in self.named else "i" if colored else None
             lines.append(f"    set {var} = {create}" if var else f"    call {create}")
             if colored:
@@ -251,12 +255,14 @@ class _Gen:
                 level = int.from_bytes(u.random_data[:3], "little", signed=True)
                 fn = "ChooseRandomNPBuilding(  )" if t == "bDNR" else f"ChooseRandomCreep( {level} )"
                 out.append(f"    set unitID = {fn}")
-            out += ["    if (unitID != -1) then", f"        set {var} = BlzCreateUnitWithSkin( p, unitID, {at}, unitID )"]
+            out += ["    if (unitID != -1) then", (f"        set {var} = CreateUnit( p, unitID, {at} )" if self.classic else
+                                                 f"        set {var} = BlzCreateUnitWithSkin( p, unitID, {at}, unitID )")]
             ind = "        "
         elif t == "ugol":
             out.append(f"    set {var} = CreateBlightedGoldmine( p, {at} )")
         else:
-            out.append(f"    set {var} = BlzCreateUnitWithSkin( p, '{t}', {at}, '{_id(u.skin)}' )")
+            out.append(f"    set {var} = CreateUnit( p, '{t}', {at} )" if self.classic else
+                       f"    set {var} = BlzCreateUnitWithSkin( p, '{t}', {at}, '{_id(u.skin)}' )")
         if u.hero_level > 1:
             out.append(f"{ind}call SetHeroLevel( {var}, {u.hero_level}, false )")
         if u.hp >= 0:

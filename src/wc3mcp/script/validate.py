@@ -29,14 +29,38 @@ def tool_dir(catalog) -> Path:
     if target in _ready:
         return target
     pathguard.ensure_writable(target)
-    source = config.install_root() / "_retail_" / "x86_64" / "JassHelper"
     target.mkdir(parents=True, exist_ok=True)
-    for name in TOOL_FILES:
-        src, dst = source / name, target / name
-        if not src.is_file():
-            raise ToolError("no_tools", f"{src} not found", hint="the Warcraft III install ships JassHelper there")
-        if not dst.is_file() or dst.stat().st_size != src.stat().st_size:
-            shutil.copy2(src, dst)
+    root = config.install_root()
+    source = root / "_retail_" / "x86_64" / "JassHelper"
+    if source.is_dir():
+        for name in TOOL_FILES:
+            src, dst = source / name, target / name
+            if not src.is_file():
+                raise ToolError("no_tools", f"{src} not found", hint="the Warcraft III install ships JassHelper there")
+            if not dst.is_file() or dst.stat().st_size != src.stat().st_size:
+                shutil.copy2(src, dst)
+    else:
+        # classic War3 1.27 (+ YDWE): tools live in bin\plugin (or plugin) as pjass\ and jasshelper\ folders
+        classic = next((root.joinpath(*p) for p in (("bin", "plugin"), ("plugin",))
+                        if (root.joinpath(*p) / "jasshelper").is_dir() or (root.joinpath(*p) / "pjass").is_dir()), None)
+        jasshelper = classic / "jasshelper" if classic is not None else None
+        pjass = classic / "pjass" if classic is not None else None
+        exe = next((pjass / n for n in ("pjass-latest.exe", "pjass-classic.exe")
+                    if (pjass / n).is_file()), None) if pjass is not None else None
+        if exe is None:
+            raise ToolError("no_tools", f"no pjass found under {root}",
+                            hint="the Warcraft III 1.27 install ships pjass in bin\\plugin\\pjass")
+        if not (target / "pjass.exe").is_file() or (target / "pjass.exe").stat().st_size != exe.stat().st_size:
+            shutil.copy2(exe, target / "pjass.exe")
+        if jasshelper is not None:
+            for name in ("jasshelper.exe", "clijasshelper.exe", "SFmpq.dll"):
+                src = jasshelper / name
+                dst = target / name.lower()
+                if src.is_file() and (not dst.is_file() or dst.stat().st_size != src.stat().st_size):
+                    shutil.copy2(src, dst)
+        conf = '[jasscompiler]\n"%s"\n"$COMMONJ $BLIZZARDJ $WAR3MAPJ"\n' % (target / "pjass.exe")
+        if not (target / "jasshelper.conf").is_file() or (target / "jasshelper.conf").read_text("utf-8") != conf:
+            (target / "jasshelper.conf").write_text(conf, encoding="utf-8")
     for rel in ("Scripts/common.j", "Scripts/Blizzard.j", "Scripts/common.ai"):
         data = catalog._read(rel)
         if data is None:

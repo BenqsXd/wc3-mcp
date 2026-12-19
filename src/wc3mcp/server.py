@@ -17,6 +17,7 @@ from mcp.server.fastmcp.exceptions import ToolError as McpToolError
 
 from . import __version__, config
 from .casc.storage import open_storage
+from .mpq.classic import is_classic_install, open_classic_storage
 from .mpq.reader import Archive as MpqArchive
 from .desktop import editor as desktop_editor
 from .desktop import game as desktop_game
@@ -271,9 +272,12 @@ def _catalog(locale: str, balance: str | None, hd: bool) -> Catalog:
     global _storage
     if _storage is None:
         root = config.install_root()
-        if not (root / ".build.info").is_file():
+        if (root / ".build.info").is_file():
+            _storage = open_storage(root)
+        elif is_classic_install(root):
+            _storage = open_classic_storage(root)
+        else:
             raise ToolError("no_install", f"Warcraft III install not found at {root}", hint="set WC3MCP_INSTALL")
-        _storage = open_storage(root)
     key = (locale, balance, hd)
     if key not in _catalogs:
         _catalogs[key] = Catalog(_storage, locale=locale, balance=balance, hd=hd)

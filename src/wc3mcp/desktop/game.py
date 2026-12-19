@@ -329,6 +329,12 @@ class Game:
         if not target.exists():
             raise ToolError("not_found", f"no map at {target}")
         if not self.exe().is_file():
+            from ..mpq.classic import is_classic_install
+            if is_classic_install(config.install_root()):
+                raise ToolError("no_install", f"{self.exe()} not found",
+                                hint="this is a classic Warcraft III 1.27 install: game_test starts the game with "
+                                     "-loadfile, which 1.27 ignores (it stays on the main menu); classic 1.27a starts a "
+                                     "map through KKWE instead. map_open/save/validate/edit work on classic maps")
             raise ToolError("no_install", f"{self.exe()} not found", hint="set WC3MCP_INSTALL")
         if login not in LOGIN_MODES:
             raise ToolError("bad_value", f"login: expected one of {', '.join(LOGIN_MODES)}", path="login")
