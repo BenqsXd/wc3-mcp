@@ -64,7 +64,7 @@ function wc3mcpProbe_ForceIds takes force f returns string
     local integer i = 0
     local string ids = ""
     loop
-        exitwhen i > 23
+        exitwhen i > {players}
         if IsPlayerInForce(Player(i), f) then
             if ids != "" then
                 set ids = ids + ","
@@ -91,7 +91,7 @@ function wc3mcpProbe_WatchUsers takes nothing returns nothing
     local trigger click = CreateTrigger()
     local integer i = 0
     loop
-        exitwhen i > 23
+        exitwhen i > {players}
         if GetPlayerController(Player(i)) == MAP_CONTROL_USER and GetPlayerSlotState(Player(i)) == PLAYER_SLOT_STATE_PLAYING then
             call TriggerRegisterPlayerChatEvent(chat, Player(i), "", false)
             call TriggerRegisterPlayerEvent(click, Player(i), EVENT_PLAYER_MOUSE_DOWN)
@@ -621,14 +621,20 @@ def script(language: str, seconds: float, user: str | None = None, functions: st
             .replace("{init}", init_fn).replace("{body}", _indent(user)) + text)
 
 
-def route_messages(script_text: str) -> str:
+def route_messages(script_text: str, mouse: bool = True) -> str:
     """war3map.j with the probe's message globals, and every BJDebugMsg call of the map going through
     wc3mcpProbe_Msg (declared first, so any function may call it)."""
     head, sep, body = script_text.partition("endglobals")
     if not sep:
         raise ToolError("probe_script_failed", "the map script has no globals block", hint="script_validate")
     body = re.sub(r"\b(" + "|".join(ROUTED) + r")\b", lambda m: ROUTED[m.group(1)], body)
-    return head + JASS_GLOBALS + sep + JASS_MESSAGES.format(limit=MAX_MESSAGES, dialog=DIALOG.replace("\\", "\\\\")) + body
+    # classic 1.27 has 16 player slots (Player(0..15)); Player(16..23) crashes the game
+    extra = JASS_MESSAGES.format(limit=MAX_MESSAGES, dialog=DIALOG.replace("\\", "\\\\"),
+                                 players=23 if mouse else 15)
+    if not mouse:   # classic 1.27 JASS has no EVENT_PLAYER_MOUSE_DOWN
+        extra = extra.replace(
+            "            call TriggerRegisterPlayerEvent(click, Player(i), EVENT_PLAYER_MOUSE_DOWN)\n", "")
+    return head + JASS_GLOBALS + sep + extra + body
 
 
 JASS_MAIN = re.compile(r"^[ \t]*function[ \t]+main[ \t]+takes\b[^\n]*\n(?:[ \t]*(?:local\b[^\n]*|//[^\n]*|\r?)\n)*",
@@ -654,6 +660,15 @@ def inject(script_text: str, language: str, code: str) -> str:
     return head + f"    trigger gg_trg_{NAME} = null\n" + sep + rest
 
 
+def _mouse_event_available(catalog) -> bool:
+    """EVENT_PLAYER_MOUSE_DOWN is a Reforged-era constant; classic 1.27 common.j does not declare it."""
+    try:
+        header = (validate.tool_dir(catalog) / "common.j").read_text("utf-8", "replace")
+    except Exception:
+        return True   # let script_validate report whatever is wrong with the tools
+    return "EVENT_PLAYER_MOUSE_DOWN" in header
+
+
 def build(source, dest, catalog, project=None, seconds: float = 10.0, user: str | None = None,
           functions: str | None = None, init: str | None = None) -> Path:
     """Write a copy of the map (the open working copy when `project` is given) with the probe trigger in it, running
@@ -668,6 +683,7 @@ def build(source, dest, catalog, project=None, seconds: float = 10.0, user: str 
     copy = MapProject.open(dest)
     try:
         language = script_ops.language(copy)
+        mouse = _mouse_event_available(catalog)
         code = script(language, seconds, user, functions, init)
         if _read(copy, "war3map.wtg") is None:   # protected or script-only: no trigger list, straight into the script
             name = script_ops._script_file(copy, language)
@@ -680,7 +696,7 @@ def build(source, dest, catalog, project=None, seconds: float = 10.0, user: str 
             name = script_ops.script_build(copy, catalog)["file"]
             text = copy.read(name).decode("utf-8", "surrogateescape")
         if language != "lua":
-            text = route_messages(text)
+            text = route_messages(text, mouse=mouse)
         copy.write(name, text.encode("utf-8", "surrogateescape"))
         checked = script_ops.script_validate(copy, catalog)
         if not checked["ok"]:

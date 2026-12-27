@@ -1,6 +1,7 @@
 """Game data lookups: base objects with their editor fields, terrain/sound rows, asset paths."""
 import difflib
 import fnmatch
+from pathlib import Path
 from dataclasses import dataclass
 from functools import cached_property
 
@@ -174,7 +175,18 @@ class Catalog:
 
     @cached_property
     def trigger_data(self) -> TriggerData:
-        return TriggerData.parse(self._read("UI/TriggerData.txt") or b"", self.westring)
+        td = TriggerData.parse(self._read("UI/TriggerData.txt") or b"", self.westring)
+        # YDWE (the classic 1.27 World Editor extension) keeps its extra GUI functions as loose INI files under
+        # share/mpq/<plugin>/ in the install folder (not in any MPQ): ydwe itself, ydtrigger and third-party plugins.
+        root = getattr(self.storage, "root", None)
+        if root:
+            mpq = Path(root) / "share" / "mpq"
+            if mpq.is_dir():
+                dirs = sorted({p.parent for p in mpq.rglob("*.txt")
+                               if p.name.lower() in ("action.txt", "event.txt", "condition.txt", "call.txt")})
+                for d in dirs:
+                    td.load_ydwe(d)
+        return td
 
     @cached_property
     def natives(self) -> dict:

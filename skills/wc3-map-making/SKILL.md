@@ -28,6 +28,15 @@ If a parameter or op named here is missing from the tool definitions you see (fo
 6. **Test in the game.** `game_test` (see `references/testing.md`).
 7. **Release.** `map_protect` writes `<name>_protected.w3x` next to the original. That copy plays in the game, but the World Editor refuses to open it: it has no editor sources and an obfuscated script. Keep the original for further work. `map_unprotect` restores only maps protected on this machine, from the vault. Test the protected copy with `game_test` before you publish it.
 
+## Classic installs (1.26 / 1.27)
+
+With `WC3MCP_INSTALL` pointing at a `war3.exe` + `.mpq` folder (no `_retail_`), the tools read and rebuild classic maps (MPQ, w3i v25, WTG7/WCT, legacy doo, YDWE TriggerData, `pjass-classic.exe`) and `game_test` starts `war3.exe -loadfile <map> -window`.
+
+- `-loadfile` takes a path of at most 53 characters: a longer path is ignored and the game sits at its main menu with the "cannot initialise sound device" dialog. `game_test` copies such a map to `w3.*` beside `war3.exe` itself; do not wait for the dialog to be clicked.
+- Classic has 16 player slots: `Player(16..23)` crashes 1.27. Probe or map code that loops players must stop at 15.
+- The probe report is written under `<install>\wc3mcp\probe.txt`, not `CustomMapData`; `game_test` reads it there.
+- `map_new` is not classic-ready (its script skeleton uses Reforged-only calls that classic pjass rejects).
+
 ## Reference files
 
 Each is a list of facts established in real maps, the editor and the game. Together they are about 33,000 tokens: **do not read a file whole.** Grep it for the tool, native or raw code you are working with, or Read the one section you need (`## ` headings, listed under the table).

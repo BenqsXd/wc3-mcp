@@ -83,6 +83,24 @@ All settings are optional environment variables:
 
 The game install is never modified. Maps are edited in working copies; `map_save` backs up the original before replacing it.
 
+## Classic Warcraft III (1.26 / 1.27)
+
+A classic install (a folder with `war3.exe` and the `.mpq` archives, no `_retail_`) is read through StormLib and
+launched straight from `war3.exe -loadfile <map> -window`. Point `WC3MCP_INSTALL` at that folder.
+
+- **What is supported**: MPQ archives, w3i v25, WTG/WCT (classic trigger data), legacy `war3mapUnits.doo`, YDWE
+  TriggerData, script build/validate with `pjass-classic.exe` (classic 1.27's `Blizzard.j` is rejected by the newer
+  pjass), and `game_test` / `probe` runs with result files and screenshots.
+- **`-loadfile` path limit**: 1.27 copies the argument into a 64-byte buffer, so a map path longer than 53 characters
+  is ignored and the game stays at its main menu (showing its "cannot initialise sound device" dialog). `game_test`
+  runs such a map from a short `w3.*` copy beside `war3.exe` and watches that copy.
+- **Player slots**: classic has 16 player slots (`Player(0..15)`); `Player(16..23)` crashes 1.27. The probe's
+  chat/click watcher and force ids only loop over the slots the game accepts.
+- **Probe data**: classic `PreloadGenEnd` writes under the game folder (`<install>\wc3mcp\...`), not
+  `CustomMapData`, and `game_test` reads the report from there.
+- **Not covered yet**: `map_new` still writes a Reforged-era script skeleton (`SetPlayerRaceSkin` and other
+  Reforged-only calls), which classic pjass rejects.
+
 ## What's new in 1.17
 
 - **`game_test tail=N`** keeps more report lines in the short answer.

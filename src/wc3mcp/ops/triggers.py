@@ -42,7 +42,7 @@ def _load(project, td) -> tuple[wtg.TriggerFile, wct.CustomText]:
     text = _read(project, "war3map.wct")
     try:
         tf = wtg.parse(data, td.arg_count)
-        ct = wct.parse(text) if text is not None else wct.CustomText()
+        ct = wct.parse(text) if text is not None else wct.CustomText(legacy=bool(getattr(tf, "legacy", False)))
     except FormatError as e:
         raise ToolError("bad_file", f"trigger data: {e}") from e
     count = len(_triggers(tf))
